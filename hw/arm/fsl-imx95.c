@@ -26,6 +26,10 @@
 #include "hw/intc/arm_gic_common.h"
 #include "hw/intc/arm_gicv3_its_common.h"
 #include "hw/misc/unimp.h"
+#include "hw/net/imx95_emdio.h"
+#include "hw/net/imx95_enetc.h"
+#include "hw/pci/pci.h"
+#include "hw/pci-host/gpex.h"
 #include "target/arm/gtimer.h"
 
 typedef struct FslImx95MemoryMapEntry {
@@ -333,6 +337,43 @@ static const unsigned int fsl_imx95_serdes_region[] = {
     FSL_IMX95_PCIE0_APP,
     FSL_IMX95_PCIE1_APP,
 };
+
+#define NETC_NUM_BARWIN 4
+
+static const struct {
+    unsigned int ecam_region;
+    unsigned int root_slot;     /* devfn slot to park the gpex root device */
+    unsigned int irq;           /* iEPRC interrupt, GIC SPI */
+    struct {
+        hwaddr base;
+        hwaddr size;
+    } win[NETC_NUM_BARWIN];
+} fsl_imx95_netc_bus_cfg[2] = {
+    {
+        .ecam_region = FSL_IMX95_NETC_ECAM0, .root_slot = 31, .irq = 304,
+        .win = {
+            { 0x4cc00000, 0xe0000 }, { 0x4cd00000, 0x10000 },
+            { 0x4cd20000, 0x60000 }, { 0x4cd80000, 0x60000 },
+        },
+    }, {
+        .ecam_region = FSL_IMX95_NETC_ECAM1, .root_slot = 30, .irq = 305,
+        .win = {
+            { 0x4cce0000, 0x20000 }, { 0x4cd10000, 0x10000 },
+        },
+    },
+};
+
+static const struct {
+    unsigned int slot;          /* devfn >> 3 of "reg" */
+    uint32_t msi_devid;
+} fsl_imx95_enetc_cfg[] = {
+    { 0, 0x60 },                /* ENETC0, 1 Gbit/s RGMII */
+    { 8, 0x63 },                /* ENETC1 */
+    { 16, 0x64 },               /* ENETC2, 10 Gbit/s SerDes port */
+};
+
+#define FSL_IMX95_NETC_EMDIO_SLOT   0       /* bus 1, devfn 0 */
+#define FSL_IMX95_NETC_EMDIO_C22    0x00000002
 
 static const unsigned int fsl_imx95_netc_ecam_region[] = {
     FSL_IMX95_NETC_ECAM0,
@@ -962,6 +1003,95 @@ static bool fsl_imx95_realize_communication(FslImx95State *s,
     return true;
 }
 
+static PCIBus *fsl_imx95_create_netc_bus(FslImx95State *s,
+                                         DeviceState *gicdev, int idx,
+                                         Error **errp)
+{
+    MemoryRegion *sysmem = get_system_memory();
+    DeviceState *pcie = qdev_new(TYPE_GPEX_HOST);
+    MemoryRegion *ecam_alias = g_new0(MemoryRegion, 1);
+    MemoryRegion *mmio_reg;
+    unsigned int i;
+
+    /*
+     * gpex plants a host-bridge root device at devfn 0. The NETC buses have no
+     * host bridge and use devfn 0 for their own functions, so park the root on
+     * a slot that no node of imx95 dtsi uses. The two roots need different
+     * slots, as their vmstate names would collide otherwise.
+     */
+    object_property_set_int(object_resolve_path_component(OBJECT(pcie),
+                                "gpex_root"), "addr",
+                            PCI_DEVFN(fsl_imx95_netc_bus_cfg[idx].root_slot, 0),
+                            &error_abort);
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(pcie), errp)) {
+        return NULL;
+    }
+
+    memory_region_init_alias(ecam_alias, OBJECT(pcie), "netc-ecam",
+                             sysbus_mmio_get_region(SYS_BUS_DEVICE(pcie), 0),
+                             0, 0x100000);
+    memory_region_add_subregion_overlap(sysmem,
+        fsl_imx95_memmap[fsl_imx95_netc_bus_cfg[idx].ecam_region].addr,
+        ecam_alias, 1);
+
+    mmio_reg = sysbus_mmio_get_region(SYS_BUS_DEVICE(pcie), 1);
+    for (i = 0; i < NETC_NUM_BARWIN; i++) {
+        hwaddr base = fsl_imx95_netc_bus_cfg[idx].win[i].base;
+        hwaddr size = fsl_imx95_netc_bus_cfg[idx].win[i].size;
+        MemoryRegion *win;
+
+        if (!size) {
+            continue;
+        }
+        win = g_new0(MemoryRegion, 1);
+        memory_region_init_alias(win, OBJECT(pcie), "netc-bar-window",
+                                 mmio_reg, base, size);
+        memory_region_add_subregion(sysmem, base, win);
+    }
+
+    for (i = 0; i < PCI_NUM_PINS; i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(pcie), i,
+                           qdev_get_gpio_in(gicdev,
+                                    fsl_imx95_netc_bus_cfg[idx].irq));
+    }
+
+    return PCI_HOST_BRIDGE(pcie)->bus;
+}
+
+static bool fsl_imx95_realize_netc(FslImx95State *s, DeviceState *gicdev,
+                                   Error **errp)
+{
+    PCIDevice *emdio;
+    unsigned int i;
+
+    s->netc_bus[0] = fsl_imx95_create_netc_bus(s, gicdev, 0, errp);
+    s->netc_bus[1] = s->netc_bus[0] ?
+                     fsl_imx95_create_netc_bus(s, gicdev, 1, errp) : NULL;
+    if (!s->netc_bus[0] || !s->netc_bus[1]) {
+        return false;
+    }
+
+    /* ENETC0 to ENETC2 on bus 0, each takes one of the -nic options */
+    for (i = 0; i < ARRAY_SIZE(fsl_imx95_enetc_cfg); i++) {
+        PCIDevice *pf = pci_new(PCI_DEVFN(fsl_imx95_enetc_cfg[i].slot, 0),
+                                TYPE_IMX95_ENETC);
+
+        qdev_prop_set_uint32(DEVICE(pf), "instance", i);
+        qdev_prop_set_uint32(DEVICE(pf), "msi-devid",
+                             fsl_imx95_enetc_cfg[i].msi_devid);
+        qemu_configure_nic_device(DEVICE(pf), true, NULL);
+        if (!pci_realize_and_unref(pf, s->netc_bus[0], errp)) {
+            return false;
+        }
+    }
+
+    /* The external MDIO on bus 1 */
+    emdio = pci_new(PCI_DEVFN(FSL_IMX95_NETC_EMDIO_SLOT, 0), TYPE_IMX95_EMDIO);
+    qdev_prop_set_uint32(DEVICE(emdio), "c22-phy-mask",
+                         FSL_IMX95_NETC_EMDIO_C22);
+    return pci_realize_and_unref(emdio, s->netc_bus[1], errp);
+}
+
 static bool fsl_imx95_realize_peripherals(FslImx95State *s,
                                            DeviceState *dev,
                                            MemoryRegion *sysmem,
@@ -1142,6 +1272,10 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
         }
         sysbus_mmio_map(SYS_BUS_DEVICE(&s->netc_ecam[i]), 0,
                         fsl_imx95_memmap[fsl_imx95_netc_ecam_region[i]].addr);
+    }
+
+    if (!fsl_imx95_realize_netc(s, gicdev, errp)) {
+        return false;
     }
 
     /* MSI writes routed to the GIC ITS translator aperture. */

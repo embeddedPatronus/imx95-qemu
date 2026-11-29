@@ -26,6 +26,8 @@ The ``imx95-evk`` machine implements the following devices:
  * 2 TPM timer/PWM Modules
  * 2 PCI Express root complexes (PCIe0 and PCIe1) with the SerDes subsystem
    registers, an unrolled iATU and a requester ID look-up table
+ * 3 NETC ENETC Ethernet functions (PSI only, RGMII PHY on the external MDIO)
+   with NETC external MDIO function
  * 1 Designware USB 3 Controller and 1 ChipIdea USB 2 Controller
  * 1 FlexSPI Controller with a NOR flash
  * 1 ADC

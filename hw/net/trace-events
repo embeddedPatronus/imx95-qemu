@@ -545,3 +545,11 @@ bcm2838_genet_tx_dma_ring_active(unsigned int ring, const char *ring_state) "rin
 bcm2838_genet_tx_request(unsigned int ring_idx, uint32_t prod_idx, uint32_t cons_idx) "ring %u, PROD_INDEX %u, CONS_INDEX %u"
 bcm2838_genet_tx(unsigned int ring_idx, uint64_t desc_idx, uint32_t desc_status, uint64_t data_addr) "ring %u, descriptor %" PRIu64 ": 0x%08x, data @ 0x%08" PRIx64
 bcm2838_genet_rx_dma_ring_active(unsigned int ring, const char *ring_state) "ring %u is %s"
+
+# imx95_enetc.c
+imx95_enetc_cbdr(uint8_t table, uint8_t cmd, uint16_t err) "NTMP command: table %u, cmd 0x%x, status %u"
+imx95_enetc_rx(size_t len, unsigned nbd) "RX: %zu bytes in %u BD(s)"
+imx95_enetc_tx(size_t len) "TX: %zu bytes"
+
+# imx95_emdio.c
+imx95_emdio_xfer(bool c45, bool read, unsigned port, unsigned dev, uint32_t addr, uint32_t data) "MDIO c45 %d read %d: port %u dev/reg %u addr 0x%x data 0x%x"

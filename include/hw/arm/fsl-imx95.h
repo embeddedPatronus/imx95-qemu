@@ -38,6 +38,7 @@
 #include "hw/misc/imx95_ddrc.h"
 #include "hw/timer/imx95_sysctr.h"
 #include "hw/misc/imx95_netc_ecam.h"
+#include "hw/pci/pci_bus.h"
 #include "hw/misc/imx95_pcie_serdes_ss.h"
 #include "hw/misc/imx95_hsio_blk_ctrl.h"
 #include "hw/pci-host/imx95_pcie_host.h"
@@ -118,6 +119,7 @@ struct FslImx95State {
     Imx95SysctrState sysctr;
     Imx95PcieSerdesSsState pcie_serdes[FSL_IMX95_NUM_PCIES];
     Imx95NetcEcamState netc_ecam[FSL_IMX95_NUM_PCIES];
+    PCIBus *netc_bus[2];
     Imx95HsioBlkCtrlState hsio_blk_ctrl;
     Imx95CameraCsrState camera_csr;
     Imx95CameraNocState camera_noc;
