@@ -693,6 +693,7 @@ config FSL_IMX95
     select IMX95_SRC_GEN
     select IMX95_FSPI
     select IMX95_SMMUV3
+    select ARM_SMMUV3
     select IMX95_TMPSNS
     select IMX95_FRACTPLL
     select IMX95_BBNSM

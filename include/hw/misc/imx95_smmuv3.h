@@ -1,5 +1,5 @@
 /*
- * NXP i.MX95 SMMUv3
+ * NXP i.MX95 SMMUv3 performance monitor groups
  *
  * Copyright (c) 2026 Gaurav Sharma <gaurav.sharma0394@gmail.com>
  *
@@ -12,22 +12,11 @@
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 
-#define IMX95_SMMUV3_SIZE 0x00020000
 #define IMX95_SMMU_PMCG_NUM         12
 #define IMX95_SMMU_PMCG_SIZE        0x1000
 #define IMX95_SMMU_PMCG_NUM_CTRS    6
 
 
-
-#define TYPE_IMX95_SMMUV3 "imx95.smmuv3"
-OBJECT_DECLARE_SIMPLE_TYPE(Imx95Smmuv3State, IMX95_SMMUV3)
-
-struct Imx95Smmuv3State {
-    SysBusDevice parent_obj;
-
-    MemoryRegion iomem;
-    uint32_t gbpa;
-};
 
 #define TYPE_IMX95_SMMU_PMCG "imx95.smmu-pmcg"
 OBJECT_DECLARE_SIMPLE_TYPE(Imx95SmmuPmcgState, IMX95_SMMU_PMCG)

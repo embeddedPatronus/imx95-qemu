@@ -29,6 +29,7 @@
 #include "hw/misc/imx95_src_gen.h"
 #include "hw/misc/imx95_fspi.h"
 #include "hw/misc/imx95_smmuv3.h"
+#include "hw/arm/smmuv3.h"
 #include "hw/misc/imx95_tmpsns.h"
 #include "hw/misc/imx95_fractpll.h"
 #include "hw/misc/imx95_bbnsm.h"
@@ -130,7 +131,7 @@ struct FslImx95State {
 
     Imx95TmpsnsState tmpsns;
 
-    Imx95Smmuv3State smmuv3;
+    SMMUv3State smmuv3;
     Imx95SmmuPmcgState smmu_pmcg[IMX95_SMMU_PMCG_NUM];
 
     Imx95FspiState fspi;
@@ -190,6 +191,10 @@ enum FslImx95Irqs {
     FSL_IMX95_PCIE1_INTA_IRQ        = 312,
     FSL_IMX95_PCIE1_MSI_IRQ         = 316,
     FSL_IMX95_PCIE1_DMA_IRQ         = 317,
+    FSL_IMX95_SMMU_EVENTQ_IRQ       = 325,
+    FSL_IMX95_SMMU_CMDQ_SYNC_IRQ    = 326,
+    FSL_IMX95_SMMU_GERROR_IRQ       = 328,
+    FSL_IMX95_SMMU_PRIQ_IRQ         = 334,
     FSL_IMX95_EDMA_AON_IRQ          = 96,
     FSL_IMX95_EDMA_AON_ERR_IRQ      = 95,
     FSL_IMX95_EDMA_WAKEUP2_IRQ      = 128,

@@ -31,4 +31,9 @@ struct Imx95PcieSerdesSsState {
     uint32_t lut[IMX95_PCIE_SERDES_SS_LUT_ENTRIES][2];
 };
 
+bool imx95_pcie_serdes_lut_lookup(Imx95PcieSerdesSsState *s, uint16_t rid,
+                                  uint8_t *sid);
+
+void imx95_pcie_serdes_lut_miss(Imx95PcieSerdesSsState *s, bool is_write);
+
 #endif /* HW_MISC_IMX95_PCIE_SERDES_SS_H */

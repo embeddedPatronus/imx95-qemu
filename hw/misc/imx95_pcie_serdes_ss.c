@@ -226,8 +226,8 @@ static void imx95_pcie_serdes_write(void *opaque, hwaddr offset,
     s->regs[imx95_pcie_serdes_reg_index(offset)] = v;
 }
 
-static bool imx95_pcie_serdes_lut_lookup(Imx95PcieSerdesSsState *s,
-                                         uint16_t rid, uint8_t *sid)
+bool imx95_pcie_serdes_lut_lookup(Imx95PcieSerdesSsState *s, uint16_t rid,
+                                  uint8_t *sid)
 {
     /* The highest valid entry that matches wins */
     for (int i = IMX95_PCIE_SERDES_SS_LUT_ENTRIES - 1; i >= 0; i--) {
@@ -244,6 +244,12 @@ static bool imx95_pcie_serdes_lut_lookup(Imx95PcieSerdesSsState *s,
     return false;
 }
 
+void imx95_pcie_serdes_lut_miss(Imx95PcieSerdesSsState *s, bool is_write)
+{
+    s->regs[imx95_pcie_serdes_reg_index(PE0_LUT_INT_STS)] |=
+        is_write ? LUT_INT_WMS : LUT_INT_RMS;
+}
+
 static MemTxResult imx95_pcie_msi_doorbell_write(void *opaque, hwaddr addr,
                                                  uint64_t data, unsigned size,
                                                  MemTxAttrs attrs)
@@ -254,7 +260,7 @@ static MemTxResult imx95_pcie_msi_doorbell_write(void *opaque, hwaddr addr,
 
     if (!imx95_pcie_serdes_lut_lookup(s, attrs.requester_id, &sid)) {
         /* LUT miss: flag LUTWMS and drop the MSI */
-        s->regs[imx95_pcie_serdes_reg_index(PE0_LUT_INT_STS)] |= LUT_INT_WMS;
+        imx95_pcie_serdes_lut_miss(s, true);
         qemu_log_mask(LOG_GUEST_ERROR,
                       "imx95.pcie-serdes-ss: MSI from requester 0x%04x matches no LUT entry\n",
                       attrs.requester_id);

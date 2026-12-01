@@ -25,6 +25,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/intc/arm_gic_common.h"
 #include "hw/intc/arm_gicv3_its_common.h"
+#include "hw/pci/pci_bus.h"
+#include "system/address-spaces.h"
 #include "hw/misc/unimp.h"
 #include "hw/net/imx95_emdio.h"
 #include "hw/net/imx95_enetc.h"
@@ -227,6 +229,14 @@ typedef struct FslImx95LpuartConfig {
     bool to_gic;
 } FslImx95LpuartConfig;
 
+/* Stream IDs of the SMMU masters */
+#define FSL_IMX95_SMMU_SID_EDMA3    0
+#define FSL_IMX95_SMMU_SID_USDHC1   1
+#define FSL_IMX95_SMMU_SID_USDHC2   2
+#define FSL_IMX95_SMMU_SID_USDHC3   3
+#define FSL_IMX95_SMMU_SID_USB1     0xe
+#define FSL_IMX95_SMMU_SID_USB2     0xf
+
 typedef struct FslImx95EdmaConfig {
     unsigned int region;
     unsigned int version;
@@ -235,6 +245,7 @@ typedef struct FslImx95EdmaConfig {
     unsigned int irq_lines;
     unsigned int irq_base;
     unsigned int err_irq;
+    int smmu_sid;               /* -1: not behind the SMMU */
 } FslImx95EdmaConfig;
 
 typedef struct FslImx95Lpi2cConfig {
@@ -248,6 +259,7 @@ typedef struct FslImx95Lpi2cConfig {
 typedef struct FslImx95UsdhcConfig {
     unsigned int region;
     unsigned int irq;
+    int smmu_sid;
 } FslImx95UsdhcConfig;
 
 typedef struct FslImx95PcieConfig {
@@ -277,15 +289,16 @@ static const FslImx95LpuartConfig fsl_imx95_lpuart_cfg[] = {
 static const FslImx95EdmaConfig fsl_imx95_edma_cfg[] = {
     [FSL_IMX95_EDMA_AON] = {
         FSL_IMX95_EDMA1, IMX_EDMA_V3, 32, 32, 31,
-        FSL_IMX95_EDMA_AON_IRQ, FSL_IMX95_EDMA_AON_ERR_IRQ,
+        FSL_IMX95_EDMA_AON_IRQ, FSL_IMX95_EDMA_AON_ERR_IRQ, -1,
     },
     [FSL_IMX95_EDMA_WAKEUP2] = {
         FSL_IMX95_EDMA2, IMX_EDMA_V5, 64, 128, 32,
-        FSL_IMX95_EDMA_WAKEUP2_IRQ, FSL_IMX95_EDMA_WAKEUP2_ERR_IRQ,
+        FSL_IMX95_EDMA_WAKEUP2_IRQ, FSL_IMX95_EDMA_WAKEUP2_ERR_IRQ, -1,
     },
     [FSL_IMX95_EDMA_WAKEUP3] = {
         FSL_IMX95_EDMA3, IMX_EDMA_V5, 64, 128, 32,
         FSL_IMX95_EDMA_WAKEUP3_IRQ, FSL_IMX95_EDMA_WAKEUP3_ERR_IRQ,
+        FSL_IMX95_SMMU_SID_EDMA3,
     },
 };
 
@@ -318,9 +331,9 @@ static const FslImx95Lpi2cConfig fsl_imx95_lpi2c_cfg[] = {
 };
 
 static const FslImx95UsdhcConfig fsl_imx95_usdhc_cfg[] = {
-    { FSL_IMX95_USDHC1, FSL_IMX95_USDHC1_IRQ },
-    { FSL_IMX95_USDHC2, FSL_IMX95_USDHC2_IRQ },
-    { FSL_IMX95_USDHC3, FSL_IMX95_USDHC3_IRQ },
+    { FSL_IMX95_USDHC1, FSL_IMX95_USDHC1_IRQ, FSL_IMX95_SMMU_SID_USDHC1 },
+    { FSL_IMX95_USDHC2, FSL_IMX95_USDHC2_IRQ, FSL_IMX95_SMMU_SID_USDHC2 },
+    { FSL_IMX95_USDHC3, FSL_IMX95_USDHC3_IRQ, FSL_IMX95_SMMU_SID_USDHC3 },
 };
 
 static const FslImx95PcieConfig fsl_imx95_pcie_cfg[] = {
@@ -492,7 +505,7 @@ static void fsl_imx95_init(Object *obj)
     object_initialize_child(obj, "bbnsm", &s->bbnsm, TYPE_IMX95_BBNSM);
     object_initialize_child(obj, "fractpll", &s->fractpll, TYPE_IMX95_FRACTPLL);
     object_initialize_child(obj, "a55-tmpsns", &s->tmpsns, TYPE_IMX95_TMPSNS);
-    object_initialize_child(obj, "smmuv3", &s->smmuv3, TYPE_IMX95_SMMUV3);
+    object_initialize_child(obj, "smmuv3", &s->smmuv3, TYPE_ARM_SMMUV3);
     for (i = 0; i < IMX95_SMMU_PMCG_NUM; i++) {
         g_autofree char *name = g_strdup_printf("smmu-pmcg%d", i);
 
@@ -833,6 +846,145 @@ static bool fsl_imx95_realize_core(FslImx95State *s, DeviceState *dev,
     return true;
 }
 
+/* Get PCIe controller index that owns @bus */
+static int fsl_imx95_pcie_index(FslImx95State *s, PCIBus *bus)
+{
+    while (bus && !pci_bus_is_root(bus)) {
+        bus = pci_get_bus(bus->parent_dev);
+    }
+    for (int i = 0; i < ARRAY_SIZE(s->pcie); i++) {
+        if (bus == PCI_HOST_BRIDGE(&s->pcie[i])->bus) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int fsl_imx95_netc_index(FslImx95State *s, PCIBus *bus)
+{
+    return bus && bus == s->netc_bus[0] ? 0 : -1;
+}
+
+/*
+ * Stream IDs of the NETC functions, by requester ID
+ */
+static const struct {
+    uint16_t rid;
+    uint8_t sid;
+} fsl_imx95_netc_sid[] = {
+    { 0x00, 0x20 },     /* ENETC0 PF */
+    { 0x10, 0x21 },     /* ENETC0 VF0 */
+    { 0x20, 0x22 },     /* ENETC0 VF1 */
+    { 0x40, 0x23 },     /* ENETC1 PF */
+    { 0x80, 0x24 },     /* ENETC2 PF */
+    { 0x90, 0x25 },     /* ENETC2 VF0 */
+    { 0xa0, 0x26 },     /* ENETC2 VF1 */
+    { 0xc0, 0x27 },     /* NETC timer */
+};
+
+/* Obtain the SID from the look-up table of the controller */
+static uint32_t fsl_imx95_smmu_get_sid(void *opaque, SMMUDevice *sdev)
+{
+    FslImx95State *s = opaque;
+    int i = fsl_imx95_pcie_index(s, sdev->bus);
+    uint16_t rid = PCI_BUILD_BDF(pci_bus_num(sdev->bus), sdev->devfn);
+    uint8_t sid;
+
+    if (fsl_imx95_netc_index(s, sdev->bus) >= 0) {
+        for (int n = 0; n < ARRAY_SIZE(fsl_imx95_netc_sid); n++) {
+            if (fsl_imx95_netc_sid[n].rid == sdev->devfn) {
+                return fsl_imx95_netc_sid[n].sid;
+            }
+        }
+        return UINT16_MAX;
+    }
+    if (i >= 0 && imx95_pcie_serdes_lut_lookup(&s->pcie_serdes[i], rid, &sid)) {
+        return sid;
+    }
+    /* No valid stream ID, the access faults */
+    return UINT16_MAX;
+}
+
+static AddressSpace *fsl_imx95_smmu_get_target_as(void *opaque,
+                                                  SMMUDevice *sdev)
+{
+    FslImx95State *s = opaque;
+    int i = fsl_imx95_pcie_index(s, sdev->bus);
+
+    return i < 0 ? &address_space_memory : &s->pcie[i].address_space;
+}
+
+static void fsl_imx95_smmu_access_fault(void *opaque, SMMUDevice *sdev,
+                                        bool is_write)
+{
+    FslImx95State *s = opaque;
+    int i = fsl_imx95_pcie_index(s, sdev->bus);
+    uint16_t rid = PCI_BUILD_BDF(pci_bus_num(sdev->bus), sdev->devfn);
+    uint8_t sid;
+
+    if (i >= 0 &&
+        !imx95_pcie_serdes_lut_lookup(&s->pcie_serdes[i], rid, &sid)) {
+        imx95_pcie_serdes_lut_miss(&s->pcie_serdes[i], is_write);
+    }
+}
+
+static const SMMUGlueOps fsl_imx95_smmu_glue_ops = {
+    .get_sid = fsl_imx95_smmu_get_sid,
+    .get_target_as = fsl_imx95_smmu_get_target_as,
+    .access_fault = fsl_imx95_smmu_access_fault,
+};
+
+/* DMA region of a master */
+static MemoryRegion *fsl_imx95_dma_mr(FslImx95State *s, int sid,
+                                      MemoryRegion *sysmem)
+{
+    return sid < 0 ? sysmem : smmu_add_platform_master(&s->smmuv3.smmu_state,
+                                                        sid);
+}
+
+static bool fsl_imx95_realize_smmu(FslImx95State *s, MemoryRegion *sysmem,
+                                   DeviceState *gicdev, Error **errp)
+{
+    static const unsigned int irqs[] = {
+        [SMMU_IRQ_EVTQ] = FSL_IMX95_SMMU_EVENTQ_IRQ,
+        [SMMU_IRQ_PRIQ] = FSL_IMX95_SMMU_PRIQ_IRQ,
+        [SMMU_IRQ_CMD_SYNC] = FSL_IMX95_SMMU_CMDQ_SYNC_IRQ,
+        [SMMU_IRQ_GERROR] = FSL_IMX95_SMMU_GERROR_IRQ,
+    };
+    SysBusDevice *smmu = SYS_BUS_DEVICE(&s->smmuv3);
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->pcie); i++) {
+        SysBusDevice *sbd = SYS_BUS_DEVICE(&s->pcie[i]);
+        g_autofree char *bus = g_strdup_printf("imx95-pcie%u", i);
+
+        qdev_prop_set_string(DEVICE(sbd), "bus-name", bus);
+        qdev_prop_set_uint32(DEVICE(sbd), "domain-nr", i);
+        if (!sysbus_realize(sbd, errp)) {
+            return false;
+        }
+    }
+
+    qdev_prop_set_string(DEVICE(smmu), "stage", "nested");
+    object_property_set_link(OBJECT(smmu), "primary-bus",
+                             OBJECT(PCI_HOST_BRIDGE(&s->pcie[0])->bus),
+                             &error_abort);
+    object_property_set_link(OBJECT(smmu), "memory", OBJECT(sysmem),
+                             &error_abort);
+    s->smmuv3.smmu_state.glue_ops = &fsl_imx95_smmu_glue_ops;
+    s->smmuv3.smmu_state.glue_opaque = s;
+    if (!sysbus_realize(smmu, errp)) {
+        return false;
+    }
+    sysbus_mmio_map(smmu, 0, fsl_imx95_memmap[FSL_IMX95_SMMUV3].addr);
+    for (i = 0; i < ARRAY_SIZE(irqs); i++) {
+        sysbus_connect_irq(smmu, i, qdev_get_gpio_in(gicdev, irqs[i]));
+    }
+
+    return smmu_attach_pci_bus(&s->smmuv3.smmu_state,
+                               PCI_HOST_BRIDGE(&s->pcie[1])->bus, errp);
+}
+
 static bool fsl_imx95_realize_communication(FslImx95State *s,
                                              DeviceState *dev,
                                              MemoryRegion *sysmem,
@@ -966,8 +1118,9 @@ static bool fsl_imx95_realize_communication(FslImx95State *s,
         qdev_prop_set_uint32(edev, "num-channels", fsl_imx95_edma_cfg[i].channels);
         qdev_prop_set_uint32(edev, "num-requests", fsl_imx95_edma_cfg[i].requests);
         qdev_prop_set_bit(edev, "paired-irqs", v5);
-        object_property_set_link(OBJECT(edev), "dma", OBJECT(sysmem),
-                                 errp);
+        object_property_set_link(OBJECT(edev), "dma",
+            OBJECT(fsl_imx95_dma_mr(s, fsl_imx95_edma_cfg[i].smmu_sid, sysmem)),
+            errp);
         if (*errp) {
             return false;
         }
@@ -1071,7 +1224,11 @@ static bool fsl_imx95_realize_netc(FslImx95State *s, DeviceState *gicdev,
         return false;
     }
 
-    /* ENETC0 to ENETC2 on bus 0, each takes one of the -nic options */
+    if (!smmu_attach_pci_bus(&s->smmuv3.smmu_state, s->netc_bus[0], errp)) {
+        return false;
+    }
+
+    /* ENETC0 to ENETC2 on bus 0 */
     for (i = 0; i < ARRAY_SIZE(fsl_imx95_enetc_cfg); i++) {
         PCIDevice *pf = pci_new(PCI_DEVFN(fsl_imx95_enetc_cfg[i].slot, 0),
                                 TYPE_IMX95_ENETC);
@@ -1103,6 +1260,9 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
     /* uSDHCs */
     for (i = 0; i < FSL_IMX95_NUM_USDHCS; i++) {
 
+        object_property_set_link(OBJECT(&s->usdhc[i]), "dma",
+            OBJECT(fsl_imx95_dma_mr(s, fsl_imx95_usdhc_cfg[i].smmu_sid, sysmem)),
+            &error_abort);
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->usdhc[i]), errp)) {
             return false;
         }
@@ -1112,6 +1272,12 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
                            qdev_get_gpio_in(gicdev, fsl_imx95_usdhc_cfg[i].irq));
     }
 
+    object_property_set_link(OBJECT(&s->usb1.sysbus_xhci), "dma",
+        OBJECT(fsl_imx95_dma_mr(s, FSL_IMX95_SMMU_SID_USB1, sysmem)),
+        &error_abort);
+    object_property_set_link(OBJECT(&s->usb2), "dma",
+        OBJECT(fsl_imx95_dma_mr(s, FSL_IMX95_SMMU_SID_USB2, sysmem)),
+        &error_abort);
     qdev_prop_set_uint32(DEVICE(&s->usb1), "slots", 8);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->usb1), errp)) {
         return false;
@@ -1133,13 +1299,7 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
 
         for (n = 0; n < ARRAY_SIZE(s->pcie); n++) {
             SysBusDevice *sbd = SYS_BUS_DEVICE(&s->pcie[n]);
-            g_autofree char *bus = g_strdup_printf("imx95-pcie%u", n);
 
-            qdev_prop_set_string(DEVICE(sbd), "bus-name", bus);
-            qdev_prop_set_uint32(DEVICE(sbd), "domain-nr", n);
-            if (!sysbus_realize(sbd, errp)) {
-                return false;
-            }
             sysbus_mmio_map(sbd, 0, fsl_imx95_memmap[fsl_imx95_pcie_cfg[n].dbi_region].addr);
             sysbus_mmio_map(sbd, 1, fsl_imx95_memmap[fsl_imx95_pcie_cfg[n].atu_region].addr);
             for (i = 0; i < 4; i++) {
@@ -1204,10 +1364,6 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
                     fsl_imx95_memmap[FSL_IMX95_FSPI1_MMAP].addr);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->fspi), 0,
                        qdev_get_gpio_in(gicdev, FSL_IMX95_FSPI1_IRQ));
-    if (!sysbus_realize(SYS_BUS_DEVICE(&s->smmuv3), errp)) {
-        return false;
-    }
-    sysbus_mmio_map(SYS_BUS_DEVICE(&s->smmuv3), 0, fsl_imx95_memmap[FSL_IMX95_SMMUV3].addr);
 
     for (i = 0; i < IMX95_SMMU_PMCG_NUM; i++) {
         hwaddr base = i == 0 ? FSL_IMX95_SMMU_PMCG0_BASE :
@@ -1311,6 +1467,8 @@ static bool fsl_imx95_realize_peripherals(FslImx95State *s,
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->blk_ctrl_aonmix), 0,
                     fsl_imx95_memmap[FSL_IMX95_BLK_CTRL_S_AONMIX].addr);
 
+    qdev_prop_set_uint32(DEVICE(&s->ele_mu), "soc-revision",
+                         ELE_GET_INFO_SOC_IMX95_REV20);
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->ele_mu), errp)) {
         return false;
     }
@@ -1428,6 +1586,7 @@ static void fsl_imx95_realize(DeviceState *dev, Error **errp)
     DeviceState *m33dev = DEVICE(&s->m33);
 
     if (!fsl_imx95_realize_core(s, dev, sysmem, gicdev, m33dev, errp) ||
+        !fsl_imx95_realize_smmu(s, sysmem, gicdev, errp) ||
         !fsl_imx95_realize_communication(s, dev, sysmem, gicdev, m33dev,
                                          errp) ||
         !fsl_imx95_realize_peripherals(s, dev, sysmem, gicdev, errp)) {

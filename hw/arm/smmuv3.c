@@ -874,6 +874,7 @@ static int smmuv3_decode_config(IOMMUMemoryRegion *mr, SMMUTransCfg *cfg,
     STE ste;
     CD cd;
 
+    cfg->sid = sid;
     /* ASID defaults to -1 (if s1 is not supported). */
     cfg->asid = -1;
 
@@ -916,17 +917,24 @@ static SMMUTransCfg *smmuv3_get_config(SMMUDevice *sdev, SMMUEventInfo *event)
     SMMUv3State *s = sdev->smmu;
     SMMUState *bc = &s->smmu_state;
     SMMUTransCfg *cfg;
+    uint32_t sid = smmu_get_sid(sdev);
 
     cfg = g_hash_table_lookup(bc->configs, sdev);
+    if (cfg && cfg->sid != sid) {
+        /* PCIe LUT was written */
+        trace_smmu_config_cache_inv(cfg->sid);
+        g_hash_table_remove(bc->configs, sdev);
+        cfg = NULL;
+    }
     if (cfg) {
         sdev->cfg_cache_hits++;
-        trace_smmuv3_config_cache_hit(smmu_get_sid(sdev),
+        trace_smmuv3_config_cache_hit(sid,
                             sdev->cfg_cache_hits, sdev->cfg_cache_misses,
                             100 * sdev->cfg_cache_hits /
                             (sdev->cfg_cache_hits + sdev->cfg_cache_misses));
     } else {
         sdev->cfg_cache_misses++;
-        trace_smmuv3_config_cache_miss(smmu_get_sid(sdev),
+        trace_smmuv3_config_cache_miss(sid,
                             sdev->cfg_cache_hits, sdev->cfg_cache_misses,
                             100 * sdev->cfg_cache_hits /
                             (sdev->cfg_cache_hits + sdev->cfg_cache_misses));
@@ -1090,7 +1098,7 @@ static IOMMUTLBEntry smmuv3_translate(IOMMUMemoryRegion *mr, hwaddr addr,
     SMMUTranslationStatus status;
     SMMUTransCfg *cfg = NULL;
     IOMMUTLBEntry entry = {
-        .target_as = &address_space_memory,
+        .target_as = smmu_get_target_as(sdev),
         .iova = addr,
         .translated_addr = addr,
         .addr_mask = ~(hwaddr)0,
@@ -1162,6 +1170,7 @@ epilogue:
                       "%s translation failed for iova=0x%"PRIx64" (%s)\n",
                       mr->parent_obj.name, addr, smmu_event_string(event.type));
         smmuv3_record_event(s, &event);
+        smmu_access_fault(sdev, flag & IOMMU_WO);
         break;
     }
 
@@ -1234,7 +1243,7 @@ static void smmuv3_notify_iova(IOMMUMemoryRegion *mr,
     }
 
     event.type = IOMMU_NOTIFIER_UNMAP;
-    event.entry.target_as = &address_space_memory;
+    event.entry.target_as = smmu_get_target_as(sdev);
     event.entry.iova = iova;
     event.entry.addr_mask = num_pages * (1 << granule) - 1;
     event.entry.perm = IOMMU_NONE;
@@ -1371,13 +1380,17 @@ static int smmuv3_cmdq_consume(SMMUv3State *s, Error **errp)
         case SMMU_CMD_CFGI_STE:
         {
             uint32_t sid = CMD_SID(&cmd);
-            SMMUDevice *sdev = smmu_find_sdev(bs, sid);
+            SMMUSIDRange one = { .start = sid, .end = sid };
+            SMMUDevice *sdev;
 
             if (CMD_SSEC(&cmd)) {
                 cmd_error = SMMU_CERROR_ILL;
                 break;
             }
 
+            /* drop the SID */
+            smmu_configs_inv_sid_range(bs, one);
+            sdev = smmu_find_sdev(bs, sid);
             if (!sdev) {
                 break;
             }
@@ -1418,13 +1431,16 @@ static int smmuv3_cmdq_consume(SMMUv3State *s, Error **errp)
         case SMMU_CMD_CFGI_CD_ALL:
         {
             uint32_t sid = CMD_SID(&cmd);
-            SMMUDevice *sdev = smmu_find_sdev(bs, sid);
+            SMMUSIDRange one = { .start = sid, .end = sid };
+            SMMUDevice *sdev;
 
             if (CMD_SSEC(&cmd)) {
                 cmd_error = SMMU_CERROR_ILL;
                 break;
             }
 
+            smmu_configs_inv_sid_range(bs, one);
+            sdev = smmu_find_sdev(bs, sid);
             if (!sdev) {
                 break;
             }

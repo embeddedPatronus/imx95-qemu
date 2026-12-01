@@ -229,14 +229,14 @@ static gboolean smmu_hash_remove_by_vmid_ipa(gpointer key, gpointer value,
 static gboolean
 smmu_hash_remove_by_sid_range(gpointer key, gpointer value, gpointer user_data)
 {
-    SMMUDevice *sdev = (SMMUDevice *)key;
-    uint32_t sid = smmu_get_sid(sdev);
+    SMMUTransCfg *cfg = value;
     SMMUSIDRange *sid_range = (SMMUSIDRange *)user_data;
 
-    if (sid < sid_range->start || sid > sid_range->end) {
+    /* PCIe LUT entry was removed */
+    if (cfg->sid < sid_range->start || cfg->sid > sid_range->end) {
         return false;
     }
-    trace_smmu_config_cache_inv(sid);
+    trace_smmu_config_cache_inv(cfg->sid);
     return true;
 }
 
@@ -895,10 +895,53 @@ static const PCIIOMMUOps smmu_ops = {
     .get_address_space = smmu_find_add_as,
 };
 
+MemoryRegion *smmu_add_platform_master(SMMUState *s, uint16_t sid)
+{
+    SMMUDevice *sdev = g_new0(SMMUDevice, 1);
+
+    smmu_init_sdev(s, sdev, NULL, 0);
+    sdev->sid = sid;
+    QLIST_INSERT_HEAD(&s->platform_devices, sdev, plat_next);
+    return MEMORY_REGION(&sdev->iommu);
+}
+
+bool smmu_attach_pci_bus(SMMUState *s, PCIBus *bus, Error **errp)
+{
+    if (!pci_bus_is_express(bus) || !pci_bus_is_root(bus)) {
+        error_setg(errp, "SMMU can only be attached to a PCIe root bus");
+        return false;
+    }
+    pci_setup_iommu(bus, s->iommu_ops, s);
+    return true;
+}
+
 SMMUDevice *smmu_find_sdev(SMMUState *s, uint32_t sid)
 {
     uint8_t bus_n, devfn;
     SMMUPciBus *smmu_bus;
+    SMMUDevice *sdev;
+
+    QLIST_FOREACH(sdev, &s->platform_devices, plat_next) {
+        if (sdev->sid == sid) {
+            return sdev;
+        }
+    }
+
+    if (s->glue_ops) {
+        GHashTableIter iter;
+
+        /* The stream ID != PCI address: ask every device */
+        g_hash_table_iter_init(&iter, s->smmu_pcibus_by_busptr);
+        while (g_hash_table_iter_next(&iter, NULL, (void **)&smmu_bus)) {
+            for (int i = 0; i < SMMU_PCI_DEVFN_MAX; i++) {
+                sdev = smmu_bus->pbdev[i];
+                if (sdev && smmu_get_sid(sdev) == sid) {
+                    return sdev;
+                }
+            }
+        }
+        return NULL;
+    }
 
     bus_n = PCI_BUS_NUM(sid);
     smmu_bus = smmu_find_smmu_pcibus(s, bus_n);

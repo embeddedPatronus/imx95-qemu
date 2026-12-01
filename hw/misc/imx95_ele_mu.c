@@ -152,10 +152,10 @@ static void imx95_ele_mu_queue_response(Imx95EleMuState *s)
         memset(info_buf, 0, sizeof(info_buf));
         /* hdr at offset 0 - leave as 0 */
         /* soc at offset 4 */
-        info_buf[4]  = (ELE_GET_INFO_SOC_IMX95_REV10 >> 0)  & 0xff;
-        info_buf[5]  = (ELE_GET_INFO_SOC_IMX95_REV10 >> 8)  & 0xff;
-        info_buf[6]  = (ELE_GET_INFO_SOC_IMX95_REV10 >> 16) & 0xff;
-        info_buf[7]  = (ELE_GET_INFO_SOC_IMX95_REV10 >> 24) & 0xff;
+        info_buf[4]  = (s->soc_revision >> 0)  & 0xff;
+        info_buf[5]  = (s->soc_revision >> 8)  & 0xff;
+        info_buf[6]  = (s->soc_revision >> 16) & 0xff;
+        info_buf[7]  = (s->soc_revision >> 24) & 0xff;
         /* lc at offset 8 */
         info_buf[8]  = (ELE_GET_INFO_LC_OEM_OPEN >> 0)  & 0xff;
         info_buf[9]  = (ELE_GET_INFO_LC_OEM_OPEN >> 8)  & 0xff;
@@ -175,7 +175,7 @@ static void imx95_ele_mu_queue_response(Imx95EleMuState *s)
         qemu_log_mask(LOG_GUEST_ERROR,
                       "imx95.ele-mu: ELE_GET_INFO: wrote soc=0x%08x lc=0x%08x "
                       "to addr=0x%016" PRIx64 "\n",
-                      ELE_GET_INFO_SOC_IMX95_REV10,
+                      s->soc_revision,
                       ELE_GET_INFO_LC_OEM_OPEN,
                       info_addr);
     }
@@ -606,6 +606,8 @@ static const Property imx95_ele_mu_props[] = {
     DEFINE_PROP_UINT32("fuse-npu-a55", Imx95EleMuState, fuse_npu_a55, 0),
     DEFINE_PROP_UINT32("fuse-features", Imx95EleMuState, fuse_features, 0),
     DEFINE_PROP_UINT32("fuse-boot-cfg8", Imx95EleMuState, fuse_boot_cfg8, 0),
+    DEFINE_PROP_UINT32("soc-revision", Imx95EleMuState, soc_revision,
+                       ELE_GET_INFO_SOC_IMX95_REV10),
 };
 
 static void imx95_ele_mu_class_init(ObjectClass *oc, const void *data)

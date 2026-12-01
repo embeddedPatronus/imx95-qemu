@@ -1,5 +1,5 @@
 /*
- * NXP i.MX95 SMMUv3
+ * NXP i.MX95 SMMUv3 performance monitor groups
  *
  * Copyright (c) 2026 Gaurav Sharma <gaurav.sharma0394@gmail.com>
  *
@@ -15,122 +15,6 @@
 #include "migration/vmstate.h"
 #include "hw/core/irq.h"
 #include "system/memory.h"
-
-#define IMX95_SMMUV3_GBPA 0x0044
-
-#define IMX95_SMMUV3_GBPA_UPDATE BIT(31)
-#define IMX95_SMMUV3_GBPA_ABORT BIT(20)
-#define IMX95_SMMUV3_GBPA_SHCFG_MASK MAKE_64BIT_MASK(12, 2)
-
-/* Only ABORT and SHCFG are writable; UPDATE reads as 0 */
-#define IMX95_SMMUV3_GBPA_WRITABLE_MASK \
-    (IMX95_SMMUV3_GBPA_ABORT | IMX95_SMMUV3_GBPA_SHCFG_MASK)
-
-
-static uint64_t imx95_smmuv3_global_read(void *opaque,
-                                         hwaddr offset,
-                                         unsigned size)
-{
-    Imx95Smmuv3State *s = opaque;
-
-    switch (offset) {
-    case IMX95_SMMUV3_GBPA:
-        return s->gbpa & ~IMX95_SMMUV3_GBPA_UPDATE;
-
-    default:
-        qemu_log_mask(LOG_UNIMP,
-                      "imx95.smmuv3: unimplemented read "
-                      "offset=0x%04" HWADDR_PRIx
-                      " size=%u\n",
-                      offset,
-                      size);
-        return 0;
-    }
-}
-
-static void imx95_smmuv3_global_write(void *opaque,
-                                      hwaddr offset,
-                                      uint64_t value,
-                                      unsigned size)
-{
-    Imx95Smmuv3State *s = opaque;
-    uint32_t requested = value;
-
-    switch (offset) {
-    case IMX95_SMMUV3_GBPA:
-        s->gbpa = requested & IMX95_SMMUV3_GBPA_WRITABLE_MASK;
-
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "imx95.smmuv3: GBPA write "
-                      "requested=0x%08x committed=0x%08x\n",
-                      requested,
-                      s->gbpa);
-        return;
-
-    default:
-        qemu_log_mask(LOG_UNIMP,
-                      "imx95.smmuv3: unimplemented write "
-                      "offset=0x%04" HWADDR_PRIx
-                      " size=%u value=0x%08x\n",
-                      offset,
-                      size,
-                      requested);
-        return;
-    }
-}
-
-static const MemoryRegionOps imx95_smmuv3_global_ops = {
-    .read = imx95_smmuv3_global_read,
-    .write = imx95_smmuv3_global_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = {
-        .min_access_size = 4,
-        .max_access_size = 4,
-        .unaligned = false,
-    },
-    .impl = {
-        .min_access_size = 4,
-        .max_access_size = 4,
-    },
-};
-
-static void imx95_smmuv3_reset(DeviceState *dev)
-{
-    Imx95Smmuv3State *s = IMX95_SMMUV3(dev);
-    s->gbpa = 0;
-
-
-    s->gbpa = 0;
-}
-
-static void imx95_smmuv3_init(Object *obj)
-{
-    Imx95Smmuv3State *s = IMX95_SMMUV3(obj);
-
-    memory_region_init_io(&s->iomem, obj, &imx95_smmuv3_global_ops, s,
-                          TYPE_IMX95_SMMUV3, IMX95_SMMUV3_SIZE);
-    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
-}
-
-static const VMStateDescription vmstate_imx95_smmuv3 = {
-    .name = TYPE_IMX95_SMMUV3,
-    .version_id = 1,
-    .minimum_version_id = 1,
-    .fields = (const VMStateField[]) {
-        VMSTATE_UINT32(gbpa, Imx95Smmuv3State),
-        VMSTATE_END_OF_LIST()
-    }
-};
-
-static void imx95_smmuv3_class_init(ObjectClass *oc, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(oc);
-
-    device_class_set_legacy_reset(dc, imx95_smmuv3_reset);
-    dc->vmsd = &vmstate_imx95_smmuv3;
-    dc->desc = "i.MX95 smmuv3";
-}
-
 
 /* ------------------------------------------------------------------------ */
 /* SMMUv3 PMCG                                                              */
@@ -341,13 +225,6 @@ static void imx95_smmu_pmcg_class_init(ObjectClass *oc, const void *data)
 }
 
 static const TypeInfo imx95_smmuv3_types[] = {
-    {
-        .name = TYPE_IMX95_SMMUV3,
-        .parent = TYPE_SYS_BUS_DEVICE,
-        .instance_size = sizeof(Imx95Smmuv3State),
-        .instance_init = imx95_smmuv3_init,
-        .class_init = imx95_smmuv3_class_init,
-    },
     {
         .name = TYPE_IMX95_SMMU_PMCG,
         .parent = TYPE_SYS_BUS_DEVICE,

@@ -34,6 +34,8 @@ static const Property ehci_sysbus_properties[] = {
     DEFINE_EHCI_COMMON_PROPERTIES(EHCISysBusState),
     DEFINE_PROP_BOOL("companion-enable", EHCISysBusState, ehci.companion_enable,
                      false),
+    DEFINE_PROP_LINK("dma", EHCISysBusState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static void usb_ehci_sysbus_realize(DeviceState *dev, Error **errp)
@@ -42,6 +44,10 @@ static void usb_ehci_sysbus_realize(DeviceState *dev, Error **errp)
     EHCISysBusState *i = SYS_BUS_EHCI(dev);
     EHCIState *s = &i->ehci;
 
+    if (i->dma_mr) {
+        address_space_init(&i->dma_as, i->dma_mr, "ehci-dma");
+        s->as = &i->dma_as;
+    }
     usb_ehci_realize(s, dev, errp);
     sysbus_init_irq(d, &s->irq);
 }

@@ -37,7 +37,7 @@ The ``imx95-evk`` machine implements the following devices:
  * Message Units for the System Manager, the Cortex-M7, the Cortex-A55 to
    Cortex-M7 mailbox, the EdgeLock Enclave (ELE) and V2X
  * Battery-Backed Non-Secure Module (BBNSM) and temperature sensors
- * SMMUv3 (global register front end only)
+ * SMMUv3 for the PCIe controllers, the uSDHCs, the USB controllers and eDMA3
 
 The board adds the following I2C devices:
 

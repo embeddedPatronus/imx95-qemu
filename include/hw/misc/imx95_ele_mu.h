@@ -44,6 +44,7 @@
 #define V2X_FW_AUTH_NORM_COMPLETE 0x00000013U
 
 #define ELE_GET_INFO_SOC_IMX95_REV10  0xa0000000U
+#define ELE_GET_INFO_SOC_IMX95_REV20  0xb0000000U
 #define ELE_GET_INFO_LC_OEM_OPEN      0x00000020U
 #define IMX95_ELE_MU3_BLOCK         5U
 
@@ -70,6 +71,7 @@ struct Imx95EleMuState {
     uint32_t fuse_npu_a55;      /* property: word 18 */
     uint32_t fuse_features;     /* property: word 19 */
     uint32_t fuse_boot_cfg8;    /* property: word 32 */
+    uint32_t soc_revision;      /* property: soc of ELE_GET_INFO */
 
     qemu_irq mu3_irq;
     bool ca55_masked;

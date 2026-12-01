@@ -22,6 +22,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/pci/pci.h"
 #include "qom/object.h"
+#include "system/address-spaces.h"
 
 #define SMMU_PCI_BUS_MAX                    256
 #define SMMU_PCI_DEVFN_MAX                  256
@@ -99,6 +100,7 @@ typedef struct SMMUS2Cfg {
  * input to the page table walk
  */
 typedef struct SMMUTransCfg {
+    uint32_t sid;              /* stream ID */
     /* Shared fields between stage-1 and stage-2. */
     SMMUStage stage;           /* translation stage */
     bool disabled;             /* smmu is disabled */
@@ -126,7 +128,9 @@ typedef struct SMMUDevice {
     AddressSpace       as;
     uint32_t           cfg_cache_hits;
     uint32_t           cfg_cache_misses;
+    uint16_t           sid;
     QLIST_ENTRY(SMMUDevice) next;
+    QLIST_ENTRY(SMMUDevice) plat_next;
 } SMMUDevice;
 
 typedef struct SMMUPciBus {
@@ -146,6 +150,15 @@ typedef struct SMMUSIDRange {
     uint32_t start;
     uint32_t end;
 } SMMUSIDRange;
+
+/*
+ * To decide the stream ID and the path of the translated accesses.
+ */
+typedef struct SMMUGlueOps {
+    uint32_t (*get_sid)(void *opaque, SMMUDevice *sdev);
+    AddressSpace *(*get_target_as)(void *opaque, SMMUDevice *sdev);
+    void (*access_fault)(void *opaque, SMMUDevice *sdev, bool is_write);
+} SMMUGlueOps;
 
 struct SMMUState {
     /* <private> */
@@ -167,6 +180,9 @@ struct SMMUState {
     MemoryRegion *secure_memory;
     AddressSpace secure_memory_as;
     const PCIIOMMUOps *iommu_ops;
+    const SMMUGlueOps *glue_ops;
+    void *glue_opaque;
+    QLIST_HEAD(, SMMUDevice) platform_devices;
 };
 
 struct SMMUBaseClass {
@@ -194,8 +210,45 @@ void smmu_init_sdev(SMMUState *s, SMMUDevice *sdev, PCIBus *bus, int devfn);
 /* Return the stream ID of an SMMU device */
 static inline uint16_t smmu_get_sid(SMMUDevice *sdev)
 {
+    SMMUState *s = sdev->smmu;
+
+    if (!sdev->bus) {
+        return sdev->sid;
+    }
+    if (s->glue_ops) {
+        return s->glue_ops->get_sid(s->glue_opaque, sdev);
+    }
     return PCI_BUILD_BDF(pci_bus_num(sdev->bus), sdev->devfn);
 }
+
+/* Return the address space that receives the translated accesses */
+static inline AddressSpace *smmu_get_target_as(SMMUDevice *sdev)
+{
+    SMMUState *s = sdev->smmu;
+
+    if (sdev->bus && s->glue_ops && s->glue_ops->get_target_as) {
+        return s->glue_ops->get_target_as(s->glue_opaque, sdev);
+    }
+    return &address_space_memory;
+}
+
+/* PCI master was refused */
+static inline void smmu_access_fault(SMMUDevice *sdev, bool is_write)
+{
+    SMMUState *s = sdev->smmu;
+
+    if (sdev->bus && s->glue_ops && s->glue_ops->access_fault) {
+        s->glue_ops->access_fault(s->glue_opaque, sdev, is_write);
+    }
+}
+
+/* To let SMMU translate for a root bus other than the primary one */
+bool smmu_attach_pci_bus(SMMUState *s, PCIBus *bus, Error **errp);
+
+/*
+ * To add a non-PCI master
+ */
+MemoryRegion *smmu_add_platform_master(SMMUState *s, uint16_t sid);
 
 /**
  * smmu_ptw - Perform the page table walk for a given iova / access flags
